@@ -1,0 +1,62 @@
+name: Windows Setup (zip'ten derle)
+
+# Depoya sadece bluespeak.zip dosyasını yükle. Bu dosya zip'i kendisi açar ve .exe üretir.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zip dosyasını aç
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Recurse -Filter *.zip | Where-Object { $_.FullName -notmatch 'node_modules' } | Select-Object -First 1
+          if (-not $zip) { throw "Depoda .zip dosyası bulunamadı. bluespeak.zip dosyasını depoya yükle." }
+          Write-Host "Zip: $($zip.FullName)"
+          Expand-Archive -Path $zip.FullName -DestinationPath app -Force
+          # package.json'ı bul (zip içinde klasör olsa da olmasa da çalışır)
+          $pkg = Get-ChildItem -Path app -Recurse -Filter package.json |
+            Where-Object { $_.FullName -notmatch 'node_modules' -and $_.Directory.Name -ne 'server' } |
+            Sort-Object { $_.FullName.Length } | Select-Object -First 1
+          if (-not $pkg) { throw "Zip içinde package.json bulunamadı." }
+          Write-Host "Proje klasörü: $($pkg.DirectoryName)"
+          "APP_DIR=$($pkg.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Bağımlılıkları kur
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install --no-audit --no-fund
+
+      - name: Uygulamayı derle (.exe)
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SOCKET_URL: ${{ secrets.VITE_SOCKET_URL }}
+          VITE_TENOR_KEY: ${{ secrets.VITE_TENOR_KEY }}
+
+      - name: Çıktıyı yükle (Actions > Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueSpeak-Setup
+          path: ${{ env.APP_DIR }}/release/*.exe
+
+      - name: Release olarak yayınla (Releases sayfasından indir)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: BlueSpeak build ${{ github.run_number }}
+          files: ${{ env.APP_DIR }}/release/*.exe
